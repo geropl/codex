@@ -816,6 +816,7 @@ impl AppServerSession {
                     thread_id: thread_id.to_string(),
                     objective,
                     status,
+                    responsesapi_client_metadata: None,
                     token_budget,
                 },
             })

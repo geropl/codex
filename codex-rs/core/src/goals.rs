@@ -36,6 +36,7 @@ use codex_rollout::state_db::reconcile_rollout;
 use codex_thread_store::LocalThreadStore;
 use codex_utils_template::Template;
 use futures::future::BoxFuture;
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -128,6 +129,7 @@ impl From<&codex_state::ThreadGoal> for ExternalGoalPreviousGoal {
 pub struct ExternalGoalSet {
     pub goal: codex_state::ThreadGoal,
     pub previous_status: ExternalGoalPreviousStatus,
+    pub responsesapi_client_metadata: Option<HashMap<String, String>>,
 }
 
 /// Runtime lifecycle events that can affect goal accounting, scheduling, or
@@ -172,12 +174,18 @@ pub(crate) struct GoalRuntimeState {
     accounting_lock: Semaphore,
     accounting: Mutex<GoalAccountingSnapshot>,
     continuation_turn_id: Mutex<Option<String>>,
+    continuation_client_metadata: Mutex<Option<GoalContinuationClientMetadata>>,
     pub(crate) continuation_lock: Semaphore,
 }
 
 struct GoalContinuationCandidate {
     goal_id: String,
     items: Vec<ResponseInputItem>,
+}
+
+struct GoalContinuationClientMetadata {
+    goal_id: String,
+    responsesapi_client_metadata: HashMap<String, String>,
 }
 
 impl GoalRuntimeState {
@@ -188,6 +196,7 @@ impl GoalRuntimeState {
             accounting_lock: Semaphore::new(/*permits*/ 1),
             accounting: Mutex::new(GoalAccountingSnapshot::new()),
             continuation_turn_id: Mutex::new(None),
+            continuation_client_metadata: Mutex::new(None),
             continuation_lock: Semaphore::new(/*permits*/ 1),
         }
     }
@@ -654,6 +663,7 @@ impl Session {
         let ExternalGoalSet {
             goal,
             previous_status,
+            responsesapi_client_metadata,
         } = external_set;
         let previous_goal = match previous_status {
             ExternalGoalPreviousStatus::NewGoal => None,
@@ -678,6 +688,13 @@ impl Session {
         let status = goal.status;
         match status {
             codex_state::ThreadGoalStatus::Active => {
+                if let Some(responsesapi_client_metadata) = responsesapi_client_metadata {
+                    *self.goal_runtime.continuation_client_metadata.lock().await =
+                        Some(GoalContinuationClientMetadata {
+                            goal_id: goal_id.clone(),
+                            responsesapi_client_metadata,
+                        });
+                }
                 let turn_id = self
                     .active_turn_context()
                     .await
@@ -711,6 +728,7 @@ impl Session {
 
     async fn clear_stopped_thread_goal_runtime_state(&self) {
         *self.goal_runtime.budget_limit_reported_goal_id.lock().await = None;
+        *self.goal_runtime.continuation_client_metadata.lock().await = None;
         let mut accounting = self.goal_runtime.accounting.lock().await;
         if let Some(turn) = accounting.turn.as_mut() {
             turn.clear_active_goal();
@@ -1359,6 +1377,14 @@ impl Session {
         let turn_context = self
             .new_default_turn_with_sub_id(uuid::Uuid::new_v4().to_string())
             .await;
+        if let Some(metadata) = self
+            .responsesapi_client_metadata_for_goal_continuation(candidate.goal_id.as_str())
+            .await
+        {
+            turn_context
+                .turn_metadata_state
+                .set_responsesapi_client_metadata(metadata);
+        }
         self.maybe_emit_unknown_model_warning_for_turn(turn_context.as_ref())
             .await;
         let still_reserved = {
@@ -1452,6 +1478,15 @@ impl Session {
             goal_id,
             items: vec![goal_context_input_item(continuation_prompt(&goal))],
         })
+    }
+
+    async fn responsesapi_client_metadata_for_goal_continuation(
+        &self,
+        goal_id: &str,
+    ) -> Option<HashMap<String, String>> {
+        let metadata = self.goal_runtime.continuation_client_metadata.lock().await;
+        let metadata = metadata.as_ref()?;
+        (metadata.goal_id == goal_id).then(|| metadata.responsesapi_client_metadata.clone())
     }
 }
 

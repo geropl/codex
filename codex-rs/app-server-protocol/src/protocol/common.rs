@@ -1819,6 +1819,7 @@ mod tests {
                 thread_id: "goal-thread".to_string(),
                 objective: Some("ship it".to_string()),
                 status: None,
+                responsesapi_client_metadata: None,
                 token_budget: None,
             },
         };
@@ -3057,6 +3058,7 @@ mod tests {
                 thread_id: "thr_123".to_string(),
                 objective: Some("ship goal mode".to_string()),
                 status: Some(v2::ThreadGoalStatus::Active),
+                responsesapi_client_metadata: None,
                 token_budget: Some(Some(10_000)),
             },
         };

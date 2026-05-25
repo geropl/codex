@@ -232,6 +232,7 @@ impl ThreadGoalRequestProcessor {
         let external_goal_set = ExternalGoalSet {
             goal: goal.clone(),
             previous_status,
+            responsesapi_client_metadata: params.responsesapi_client_metadata,
         };
         let goal = api_thread_goal_from_state(goal);
         self.outgoing

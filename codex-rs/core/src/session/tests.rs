@@ -8934,6 +8934,7 @@ async fn external_goal_mutation_accounts_active_turn_before_status_change() -> a
         external_set: ExternalGoalSet {
             goal: updated_goal,
             previous_status: ExternalGoalPreviousStatus::from(&previous_goal),
+            responsesapi_client_metadata: None,
         },
     })
     .await?;
@@ -8989,6 +8990,7 @@ async fn external_objective_change_steers_active_turn() -> anyhow::Result<()> {
         external_set: ExternalGoalSet {
             goal: new_goal,
             previous_status: ExternalGoalPreviousStatus::from(&old_goal),
+            responsesapi_client_metadata: None,
         },
     })
     .await?;
@@ -9046,6 +9048,7 @@ async fn external_active_goal_set_marks_current_turn_for_accounting() -> anyhow:
         external_set: ExternalGoalSet {
             goal,
             previous_status: ExternalGoalPreviousStatus::NewGoal,
+            responsesapi_client_metadata: None,
         },
     })
     .await?;

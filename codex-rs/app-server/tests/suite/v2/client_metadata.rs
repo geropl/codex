@@ -3,6 +3,7 @@ use app_test_support::McpProcess;
 use app_test_support::to_response;
 use codex_app_server_protocol::JSONRPCResponse;
 use codex_app_server_protocol::RequestId;
+use codex_app_server_protocol::ThreadGoalSetResponse;
 use codex_app_server_protocol::ThreadStartParams;
 use codex_app_server_protocol::ThreadStartResponse;
 use codex_app_server_protocol::TurnStartParams;
@@ -13,6 +14,7 @@ use codex_app_server_protocol::UserInput as V2UserInput;
 use core_test_support::responses;
 use core_test_support::skip_if_no_network;
 use pretty_assertions::assert_eq;
+use serde_json::json;
 use std::collections::HashMap;
 use std::path::Path;
 use tempfile::TempDir;
@@ -313,6 +315,117 @@ async fn turn_start_forwards_client_metadata_to_responses_websocket_request_body
     assert!(metadata.get("session_id").is_some());
 
     websocket_server.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_goal_set_metadata_applies_to_deferred_native_goal_continuation_v2() -> Result<()> {
+    skip_if_no_network!(Ok(()));
+
+    let codex_home = TempDir::new()?;
+
+    let server = responses::start_mock_server().await;
+    let first_response = responses::sse_response(responses::sse(vec![
+        responses::ev_response_created("resp-1"),
+        responses::ev_assistant_message("msg-1", "Working"),
+        responses::ev_completed("resp-1"),
+    ]))
+    .set_delay(std::time::Duration::from_secs(2));
+    let second_response = responses::sse_response(responses::sse(vec![
+        responses::ev_response_created("resp-2"),
+        responses::ev_assistant_message("msg-2", "Continuing"),
+        responses::ev_completed("resp-2"),
+    ]));
+    let request_log =
+        responses::mount_response_sequence(&server, vec![first_response, second_response]).await;
+
+    create_config_toml(
+        codex_home.path(),
+        &server.uri(),
+        /*supports_websockets*/ false,
+    )?;
+
+    let mut mcp = McpProcess::new(codex_home.path()).await?;
+    timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
+
+    let thread_req = mcp
+        .send_thread_start_request(ThreadStartParams::default())
+        .await?;
+    let thread_resp: JSONRPCResponse = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_response_message(RequestId::Integer(thread_req)),
+    )
+    .await??;
+    let ThreadStartResponse { thread, .. } = to_response::<ThreadStartResponse>(thread_resp)?;
+
+    let turn_req = mcp
+        .send_turn_start_request(TurnStartParams {
+            thread_id: thread.id.clone(),
+            input: vec![V2UserInput::Text {
+                text: "Start the work".to_string(),
+                text_elements: Vec::new(),
+            }],
+            ..Default::default()
+        })
+        .await?;
+    let turn_resp: JSONRPCResponse = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_response_message(RequestId::Integer(turn_req)),
+    )
+    .await??;
+    let TurnStartResponse { .. } = to_response::<TurnStartResponse>(turn_resp)?;
+
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_notification_message("turn/started"),
+    )
+    .await??;
+    wait_for_request_count(&request_log, /*expected*/ 1).await?;
+
+    let goal_metadata = HashMap::from([
+        ("fiber_run_id".to_string(), "fiber-goal-789".to_string()),
+        ("origin".to_string(), "gaas".to_string()),
+    ]);
+    let goal_req = mcp
+        .send_raw_request(
+            "thread/goal/set",
+            Some(json!({
+                "threadId": thread.id,
+                "objective": "keep going until done",
+                "status": "active",
+                "responsesapiClientMetadata": goal_metadata,
+            })),
+        )
+        .await?;
+    let goal_resp: JSONRPCResponse = timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_response_message(RequestId::Integer(goal_req)),
+    )
+    .await??;
+    let _goal: ThreadGoalSetResponse = to_response(goal_resp)?;
+
+    timeout(
+        DEFAULT_READ_TIMEOUT,
+        mcp.read_stream_until_notification_message("turn/completed"),
+    )
+    .await??;
+    wait_for_request_count(&request_log, /*expected*/ 2).await?;
+
+    let requests = request_log.requests();
+    assert_eq!(requests.len(), 2);
+    let continuation_metadata = requests[1]
+        .header("x-codex-turn-metadata")
+        .as_deref()
+        .map(parse_json_header)
+        .unwrap_or_else(|| panic!("missing goal continuation x-codex-turn-metadata header"));
+    assert_eq!(
+        continuation_metadata["fiber_run_id"].as_str(),
+        Some("fiber-goal-789")
+    );
+    assert_eq!(continuation_metadata["origin"].as_str(), Some("gaas"));
+    assert!(continuation_metadata.get("turn_id").is_some());
+    assert!(continuation_metadata.get("session_id").is_some());
+
     Ok(())
 }
 
