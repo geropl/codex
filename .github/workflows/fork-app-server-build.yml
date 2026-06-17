@@ -1,0 +1,73 @@
+name: fork-app-server-build
+
+on:
+  push:
+    branches:
+      - ona/app-server-plugins
+    paths:
+      - ".github/workflows/fork-app-server-build.yml"
+      - "codex-rs/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-x64:
+    name: Build codex-app-server - x86_64 Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        working-directory: codex-rs
+    env:
+      CARGO_PROFILE_RELEASE_LTO: thin
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e081816240890017053eacbb1bdf337761dc5582 # 1.95.0
+
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            pkg-config \
+            libssl-dev
+
+      - name: Build app-server
+        shell: bash
+        run: cargo build --release --bin codex-app-server
+
+      - name: Smoke-test binary
+        shell: bash
+        run: ./target/release/codex-app-server --version
+
+      - name: Stage artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="x86_64-unknown-linux-gnu"
+          dist="${GITHUB_WORKSPACE}/dist/${target}"
+          binary_name="codex-app-server-${target}"
+
+          mkdir -p "$dist"
+          cp target/release/codex-app-server "$dist/$binary_name"
+          chmod 0755 "$dist/$binary_name"
+          tar -C "$dist" -czf "$dist/${binary_name}.tar.gz" "$binary_name"
+          (cd "$dist" && sha256sum "$binary_name" "${binary_name}.tar.gz" > SHA256SUMS)
+
+          ls -lh "$dist"
+          cat "$dist/SHA256SUMS"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: codex-app-server-x86_64-unknown-linux-gnu
+          path: dist/x86_64-unknown-linux-gnu/*
+          if-no-files-found: error
