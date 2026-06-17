@@ -1,20 +1,27 @@
-name: fork-app-server-build
+name: fork-app-server-release
 
 on:
   push:
     branches:
       - ona/app-server-plugins
+    tags:
+      - "ona-app-server-v*"
     paths:
       - ".github/workflows/fork-app-server-build.yml"
       - "codex-rs/**"
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag to publish, for example ona-app-server-v0.135.0-ona.1"
+        required: false
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   linux-x64:
-    name: Build codex-app-server - x86_64 Linux
+    name: Build and release codex-app-server - x86_64 Linux
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     defaults:
@@ -28,6 +35,39 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+
+      - name: Resolve release settings
+        id: release
+        shell: bash
+        env:
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag || '' }}
+        run: |
+          set -euo pipefail
+
+          tag=""
+          if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
+            tag="${GITHUB_REF_NAME}"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${RELEASE_TAG_INPUT}" ]]; then
+            tag="${RELEASE_TAG_INPUT}"
+          fi
+
+          if [[ -z "$tag" ]]; then
+            {
+              echo "enabled=false"
+              echo "tag="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          if [[ ! "$tag" =~ ^ona-app-server-v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "Release tag must match ona-app-server-vX.Y.Z or ona-app-server-vX.Y.Z-suffix: $tag" >&2
+            exit 1
+          fi
+
+          {
+            echo "enabled=true"
+            echo "tag=$tag"
+          } >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@e081816240890017053eacbb1bdf337761dc5582 # 1.95.0
 
@@ -64,6 +104,57 @@ jobs:
 
           ls -lh "$dist"
           cat "$dist/SHA256SUMS"
+
+      - name: Publish GitHub release
+        if: steps.release.outputs.enabled == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+
+          target="x86_64-unknown-linux-gnu"
+          dist="${GITHUB_WORKSPACE}/dist/${target}"
+          binary_name="codex-app-server-${target}"
+          notes="${dist}/RELEASE_NOTES.md"
+
+          cat > "$notes" <<EOF
+          Fork build of \`codex-app-server\` from \`${GITHUB_REPOSITORY}\`.
+
+          - Commit: \`${GITHUB_SHA}\`
+          - Target: \`${target}\`
+          - Smoke test: \`${binary_name} --version\`
+
+          ## Checksums
+
+          \`\`\`
+          $(cat "$dist/SHA256SUMS")
+          \`\`\`
+          EOF
+
+          title="Codex app server ${RELEASE_TAG}"
+          assets=(
+            "$dist/$binary_name"
+            "$dist/${binary_name}.tar.gz"
+            "$dist/SHA256SUMS"
+          )
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            gh release edit "$RELEASE_TAG" --title "$title" --notes-file "$notes"
+          else
+            args=(
+              release create "$RELEASE_TAG"
+              "${assets[@]}"
+              --title "$title"
+              --notes-file "$notes"
+            )
+            if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+              args+=(--target "$GITHUB_SHA")
+            fi
+            gh "${args[@]}"
+          fi
 
       - name: Upload artifact
         uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
