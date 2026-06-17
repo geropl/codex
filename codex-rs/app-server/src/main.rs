@@ -15,6 +15,7 @@ use std::path::PathBuf;
 // managed config file without writing to /etc.
 const MANAGED_CONFIG_PATH_ENV_VAR: &str = "CODEX_APP_SERVER_MANAGED_CONFIG_PATH";
 const DISABLE_MANAGED_CONFIG_ENV_VAR: &str = "CODEX_APP_SERVER_DISABLE_MANAGED_CONFIG";
+const CHATGPT_BASE_URL_ENV_VAR: &str = "CODEX_APP_SERVER_CHATGPT_BASE_URL";
 
 #[derive(Debug, Parser)]
 #[command(version)]
@@ -84,7 +85,7 @@ fn main() -> anyhow::Result<()> {
 
         run_main_with_transport_options(
             arg0_paths,
-            CliConfigOverrides::default(),
+            cli_config_overrides_from_app_server_env(),
             loader_overrides,
             strict_config,
             /*default_analytics_enabled*/ false,
@@ -122,4 +123,50 @@ fn managed_config_path_from_debug_env() -> Option<PathBuf> {
     }
 
     None
+}
+
+fn cli_config_overrides_from_app_server_env() -> CliConfigOverrides {
+    let chatgpt_base_url = std::env::var(CHATGPT_BASE_URL_ENV_VAR).ok();
+    cli_config_overrides_from_chatgpt_base_url(chatgpt_base_url.as_deref())
+}
+
+fn cli_config_overrides_from_chatgpt_base_url(
+    chatgpt_base_url: Option<&str>,
+) -> CliConfigOverrides {
+    let mut overrides = CliConfigOverrides::default();
+    let Some(chatgpt_base_url) = chatgpt_base_url
+        .map(str::trim)
+        .filter(|url| !url.is_empty())
+    else {
+        return overrides;
+    };
+    overrides
+        .raw_overrides
+        .push(format!("chatgpt_base_url={chatgpt_base_url}"));
+    overrides
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pretty_assertions::assert_eq;
+
+    #[test]
+    fn chatgpt_base_url_env_override_sets_config_override() {
+        let overrides = cli_config_overrides_from_chatgpt_base_url(Some(
+            "https://ona.example/chatgpt/backend-api",
+        ));
+
+        assert_eq!(
+            overrides.raw_overrides,
+            vec!["chatgpt_base_url=https://ona.example/chatgpt/backend-api"]
+        );
+    }
+
+    #[test]
+    fn empty_chatgpt_base_url_env_override_is_ignored() {
+        let overrides = cli_config_overrides_from_chatgpt_base_url(Some("   "));
+
+        assert!(overrides.raw_overrides.is_empty());
+    }
 }

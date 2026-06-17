@@ -62,13 +62,15 @@ pub enum LoginAccountParams {
     #[ts(rename = "chatgptDeviceCode")]
     ChatgptDeviceCode,
     /// [UNSTABLE] FOR OPENAI INTERNAL USE ONLY - DO NOT USE.
-    /// The access token must contain the same scopes that Codex-managed ChatGPT auth tokens have.
+    /// The access token must authorize the same backend API requests that Codex-managed ChatGPT auth tokens authorize.
     #[experimental("account/login/start.chatgptAuthTokens")]
     #[serde(rename = "chatgptAuthTokens", rename_all = "camelCase")]
     #[ts(rename = "chatgptAuthTokens", rename_all = "camelCase")]
     ChatgptAuthTokens {
-        /// Access token (JWT) supplied by the client.
-        /// This token is used for backend API requests and email extraction.
+        /// Bearer access token supplied by the client.
+        /// This token is used for backend API requests. It may be an opaque
+        /// externally managed token when the configured ChatGPT backend URL
+        /// brokers authentication upstream.
         access_token: String,
         /// Workspace/account identifier supplied by the client.
         chatgpt_account_id: String,

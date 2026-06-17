@@ -941,7 +941,12 @@ impl AuthDotJson {
             ));
         };
         let mut token_info =
-            parse_chatgpt_jwt_claims(&external.access_token).map_err(std::io::Error::other)?;
+            parse_chatgpt_jwt_claims(&external.access_token).unwrap_or_else(|_| {
+                crate::token_data::IdTokenInfo {
+                    raw_jwt: external.access_token.clone(),
+                    ..Default::default()
+                }
+            });
         token_info.chatgpt_account_id = Some(chatgpt_metadata.account_id.clone());
         token_info.chatgpt_plan_type = chatgpt_metadata
             .plan_type

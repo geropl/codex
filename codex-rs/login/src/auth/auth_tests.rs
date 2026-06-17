@@ -390,6 +390,33 @@ fn external_auth_tokens_without_chatgpt_metadata_cannot_seed_chatgpt_auth() {
     );
 }
 
+#[test]
+fn external_chatgpt_auth_tokens_accept_opaque_bearer_tokens() {
+    let auth_dot_json = AuthDotJson::from_external_tokens(&ExternalAuthTokens::chatgpt(
+        "ona-llm-token",
+        WORKSPACE_ID_ALLOWED,
+        Some("business".to_string()),
+    ))
+    .expect("opaque external ChatGPT token should seed auth");
+
+    assert_eq!(
+        auth_dot_json.auth_mode,
+        Some(ApiAuthMode::ChatgptAuthTokens)
+    );
+    let tokens = auth_dot_json.tokens.expect("tokens should exist");
+    assert_eq!(tokens.access_token, "ona-llm-token");
+    assert_eq!(tokens.id_token.raw_jwt, "ona-llm-token");
+    assert_eq!(
+        tokens.id_token.chatgpt_account_id,
+        Some(WORKSPACE_ID_ALLOWED.to_string())
+    );
+    assert_eq!(tokens.account_id, Some(WORKSPACE_ID_ALLOWED.to_string()));
+    assert_eq!(
+        tokens.id_token.chatgpt_plan_type,
+        Some(InternalPlanType::Known(InternalKnownPlan::Business))
+    );
+}
+
 #[tokio::test]
 async fn external_bearer_only_auth_manager_uses_cached_provider_token() {
     let script = ProviderAuthScript::new(&["provider-token", "next-token"]).unwrap();

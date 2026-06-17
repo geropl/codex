@@ -454,18 +454,8 @@ async fn external_auth_refreshes_on_unauthorized() -> Result<()> {
     )
     .await;
 
-    let initial_access_token = encode_id_token(
-        &ChatGptIdTokenClaims::new()
-            .email("initial@example.com")
-            .plan_type("pro")
-            .chatgpt_account_id(WORKSPACE_ID_INITIAL),
-    )?;
-    let refreshed_access_token = encode_id_token(
-        &ChatGptIdTokenClaims::new()
-            .email("refreshed@example.com")
-            .plan_type("pro")
-            .chatgpt_account_id(WORKSPACE_ID_REFRESHED),
-    )?;
+    let initial_access_token = "ona-initial-llm-token".to_string();
+    let refreshed_access_token = "ona-refreshed-llm-token".to_string();
 
     let mut mcp = McpProcess::new_with_env(codex_home.path(), &[("OPENAI_API_KEY", None)]).await?;
     timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
@@ -578,7 +568,7 @@ async fn external_auth_refresh_error_fails_turn() -> Result<()> {
 
     let set_id = mcp
         .send_chatgpt_auth_tokens_login_request(
-            initial_access_token,
+            initial_access_token.clone(),
             WORKSPACE_ID_INITIAL.to_string(),
             Some("pro".to_string()),
         )
@@ -783,8 +773,8 @@ async fn external_auth_refresh_mismatched_workspace_fails_turn() -> Result<()> {
 }
 
 #[tokio::test]
-// Refresh returns a malformed access token; turn fails.
-async fn external_auth_refresh_invalid_access_token_fails_turn() -> Result<()> {
+// Refresh may return an opaque externally managed bearer token; Codex retries with it.
+async fn external_auth_refresh_opaque_access_token_retries_once() -> Result<()> {
     let codex_home = TempDir::new()?;
     let mock_server = MockServer::start().await;
     create_config_toml(
@@ -800,22 +790,18 @@ async fn external_auth_refresh_invalid_access_token_fails_turn() -> Result<()> {
     let unauthorized = ResponseTemplate::new(401).set_body_json(json!({
         "error": { "message": "unauthorized" }
     }));
-    let _responses_mock =
-        responses::mount_response_sequence(&mock_server, vec![unauthorized]).await;
+    let responses_mock =
+        responses::mount_response_sequence(&mock_server, vec![unauthorized.clone(), unauthorized])
+            .await;
 
-    let initial_access_token = encode_id_token(
-        &ChatGptIdTokenClaims::new()
-            .email("initial@example.com")
-            .plan_type("pro")
-            .chatgpt_account_id(WORKSPACE_ID_INITIAL),
-    )?;
+    let initial_access_token = "ona-initial-llm-token".to_string();
 
     let mut mcp = McpProcess::new_with_env(codex_home.path(), &[("OPENAI_API_KEY", None)]).await?;
     timeout(DEFAULT_READ_TIMEOUT, mcp.initialize()).await??;
 
     let set_id = mcp
         .send_chatgpt_auth_tokens_login_request(
-            initial_access_token,
+            initial_access_token.clone(),
             WORKSPACE_ID_INITIAL.to_string(),
             Some("pro".to_string()),
         )
@@ -893,6 +879,17 @@ async fn external_auth_refresh_invalid_access_token_fails_turn() -> Result<()> {
     )?;
     assert_eq!(completed.turn.status, TurnStatus::Failed);
     assert!(completed.turn.error.is_some());
+
+    let requests = responses_mock.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some(format!("Bearer {initial_access_token}"))
+    );
+    assert_eq!(
+        requests[1].header("authorization"),
+        Some("Bearer not-a-jwt".to_string())
+    );
 
     Ok(())
 }
